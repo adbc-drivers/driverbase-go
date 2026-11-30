@@ -64,6 +64,89 @@ const (
 	XdbcColumnNullableUnknown int16 = 2
 )
 
+// Flight SQL SqlInfo codes for SQL Syntax Information [500, 1000).
+const (
+	SqlInfoSqlDDLCatalog                                          = 500
+	SqlInfoSqlDDLSchema                                           = 501
+	SqlInfoSqlDDLTable                                            = 502
+	SqlInfoSqlIdentifierCase                                      = 503
+	SqlInfoSqlIdentifierQuoteChar                                 = 504
+	SqlInfoSqlQuotedIdentifierCase                                = 505
+	SqlInfoSqlAllTablesAreSelectable                              = 506
+	SqlInfoSqlNullOrdering                                        = 507
+	SqlInfoSqlKeywords                                            = 508
+	SqlInfoSqlNumericFunctions                                    = 509
+	SqlInfoSqlStringFunctions                                     = 510
+	SqlInfoSqlSystemFunctions                                     = 511
+	SqlInfoSqlDatetimeFunctions                                   = 512
+	SqlInfoSqlSearchStringEscape                                  = 513
+	SqlInfoSqlExtraNameCharacters                                 = 514
+	SqlInfoSqlSupportsColumnAliasing                              = 515
+	SqlInfoSqlNullPlusNullIsNull                                  = 516
+	SqlInfoSqlSupportsConvert                                     = 517
+	SqlInfoSqlSupportsTableCorrelationNames                       = 518
+	SqlInfoSqlSupportsDifferentTableCorrelationNames              = 519
+	SqlInfoSqlSupportsExpressionsInOrderBy                        = 520
+	SqlInfoSqlSupportsOrderByUnrelated                            = 521
+	SqlInfoSqlSupportedGroupBy                                    = 522
+	SqlInfoSqlSupportsLikeEscapeClause                            = 523
+	SqlInfoSqlSupportsNonNullableColumns                          = 524
+	SqlInfoSqlSupportedGrammar                                    = 525
+	SqlInfoSqlANSI92SupportedLevel                                = 526
+	SqlInfoSqlSupportsIntegrityEnhancementFacility                = 527
+	SqlInfoSqlOuterJoinsSupportLevel                              = 528
+	SqlInfoSqlSchemaTerm                                          = 529
+	SqlInfoSqlProcedureTerm                                       = 530
+	SqlInfoSqlCatalogTerm                                         = 531
+	SqlInfoSqlCatalogAtStart                                      = 532
+	SqlInfoSqlSchemasSupportedActions                             = 533
+	SqlInfoSqlCatalogsSupportedActions                            = 534
+	SqlInfoSqlSupportedPositionedCommands                         = 535
+	SqlInfoSqlSelectForUpdateSupported                            = 536
+	SqlInfoSqlStoredProceduresSupported                           = 537
+	SqlInfoSqlSupportedSubqueries                                 = 538
+	SqlInfoSqlCorrelatedSubqueriesSupported                       = 539
+	SqlInfoSqlSupportedUnions                                     = 540
+	SqlInfoSqlMaxBinaryLiteralLength                              = 541
+	SqlInfoSqlMaxCharLiteralLength                                = 542
+	SqlInfoSqlMaxColumnNameLength                                 = 543
+	SqlInfoSqlMaxColumnsInGroupBy                                 = 544
+	SqlInfoSqlMaxColumnsInIndex                                   = 545
+	SqlInfoSqlMaxColumnsInOrderBy                                 = 546
+	SqlInfoSqlMaxColumnsInSelect                                  = 547
+	SqlInfoSqlMaxColumnsInTable                                   = 548
+	SqlInfoSqlMaxConnections                                      = 549
+	SqlInfoSqlMaxCursorNameLength                                 = 550
+	SqlInfoSqlMaxIndexLength                                      = 551
+	SqlInfoSqlDBSchemaNameLength                                  = 552
+	SqlInfoSqlMaxProcedureNameLength                              = 553
+	SqlInfoSqlMaxCatalogNameLength                                = 554
+	SqlInfoSqlMaxRowSize                                          = 555
+	SqlInfoSqlMaxRowSizeIncludesBlobs                             = 556
+	SqlInfoSqlMaxStatementLength                                  = 557
+	SqlInfoSqlMaxStatements                                       = 558
+	SqlInfoSqlMaxTableNameLength                                  = 559
+	SqlInfoSqlMaxTablesInSelect                                   = 560
+	SqlInfoSqlMaxUsernameLength                                   = 561
+	SqlInfoSqlDefaultTransactionIsolation                         = 562
+	SqlInfoSqlTransactionsSupported                               = 563
+	SqlInfoSqlSupportedTransactionsIsolationLevels                = 564
+	SqlInfoSqlDataDefinitionCausesTransactionCommit               = 565
+	SqlInfoSqlDataDefinitionsInTransactionsIgnored                = 566
+	SqlInfoSqlSupportedResultSetTypes                             = 567
+	SqlInfoSqlSupportedConcurrenciesForResultSetUnspecified       = 568
+	SqlInfoSqlSupportedConcurrenciesForResultSetForwardOnly       = 569
+	SqlInfoSqlSupportedConcurrenciesForResultSetScrollSensitive   = 570
+	SqlInfoSqlSupportedConcurrenciesForResultSetScrollInsensitive = 571
+	SqlInfoSqlBatchUpdatesSupported                               = 572
+	SqlInfoSqlSavepointsSupported                                 = 573
+	SqlInfoSqlNamedParametersSupported                            = 574
+	SqlInfoSqlLocatorsUpdateCopy                                  = 575
+	SqlInfoSqlStoredFunctionsUsingCallSyntaxSupported             = 576
+	SqlInfoSqlSubstraitDialect                                    = 577
+	SqlInfoSqlSubstraitDialectHash                                = 578
+)
+
 // NullStringToPtr converts a sql.NullString to a *string.
 func NullStringToPtr(s sql.NullString) *string {
 	if !s.Valid {
