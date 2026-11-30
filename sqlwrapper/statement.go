@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/adbc-drivers/driverbase-go/driverbase"
 	"github.com/apache/arrow-adbc/go/adbc"
@@ -76,6 +77,8 @@ type StatementImplBase struct {
 
 	bulkIngestOptions driverbase.BulkIngestOptions
 	closed            bool
+	executionMu       sync.Mutex
+	activeExecution   *context.CancelFunc
 }
 
 // Base returns the embedded StatementImplBase for driverbase plumbing
@@ -295,6 +298,18 @@ func (c closer) Close() error {
 	return nil
 }
 
+// Cancel interrupts the active query or result reader.
+func (s *StatementImplBase) Cancel(context.Context) error {
+	s.executionMu.Lock()
+	defer s.executionMu.Unlock()
+	if s.activeExecution == nil {
+		return s.Base().ErrorHelper.InvalidState("no active query to cancel")
+	}
+	(*s.activeExecution)()
+	s.activeExecution = nil
+	return nil
+}
+
 // ExecuteQuery runs a SELECT and returns a RecordReader for streaming Arrow records
 func (s *StatementImplBase) ExecuteQuery(ctx context.Context) (reader array.RecordReader, rowCount int64, err error) {
 	if s.bulkIngestOptions.IsSet() {
@@ -321,27 +336,42 @@ func (s *StatementImplBase) ExecuteQuery(ctx context.Context) (reader array.Reco
 
 	// Let BaseRecordReader handle parameterized vs non-parameterized logic
 	baseRecordReader := &driverbase.BaseRecordReader{}
-	// Must not propagate cancellation (or the deadline) of the context or
-	// else when the CGO wrapper code cancels the context, that gets
-	// propagated down to the underlying database/sql driver which in some
-	// implementations will close the connection for some reason.  (Unlike
-	// in beginNewTx, the deadline is not reapplied: it would close the rows
-	// the same way.)  Keep its values, though, e.g. values added by a
-	// statement implementation that overrides ExecuteQuery.
-	// TODO(lidavidm): when given ctx is cancelled, cancel the query, but
-	// not in a way that breaks the connection!
+	readerCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	s.executionMu.Lock()
+	impl.queryCtx = readerCtx
+	impl.errorHelper = &s.Base().ErrorHelper
+	s.activeExecution = &cancel
+	if ctx.Err() != nil {
+		cancel()
+	}
+	s.executionMu.Unlock()
+	impl.finish = sync.OnceFunc(func() {
+		s.executionMu.Lock()
+		if s.activeExecution == &cancel {
+			s.activeExecution = nil
+		}
+		s.executionMu.Unlock()
+		cancel()
+	})
 	options := driverbase.BaseRecordReaderOptions{
 		BatchRowLimit: s.batchSize,
 	}
 	if err := baseRecordReader.Init(context.WithoutCancel(ctx), memory.DefaultAllocator, s.Conn.Derived.Base().Logger, s.boundStream,
 		options, impl); err != nil {
+		baseRecordReader.Release()
+		impl.finish()
 		// Clear boundStream on error to prevent double-release in Close()
 		s.boundStream = nil
+		var adbcErr adbc.Error
+		if errors.As(err, &adbcErr) && adbcErr.Code == adbc.StatusCancelled {
+			return nil, -1, err
+		}
 		return nil, -1, s.Base().ErrorHelper.WrapIO(err, "failed to create record reader")
 	}
 	s.boundStream = nil
 
 	if err := s.Conn.Derived.OfferPending(closer{baseRecordReader: baseRecordReader}); err != nil {
+		baseRecordReader.Release()
 		return nil, -1, err
 	}
 
