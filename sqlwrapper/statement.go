@@ -298,14 +298,26 @@ func (c closer) Close() error {
 	return nil
 }
 
+// QueryInterrupter lets a statement control how to interrupt a query.
+// ctx belongs to the Cancel call. cancelQuery cancels the query context.
+type QueryInterrupter interface {
+	InterruptQuery(ctx context.Context, cancelQuery context.CancelFunc) error
+}
+
 // Cancel interrupts the active query or result reader.
-func (s *StatementImplBase) Cancel(context.Context) error {
+func (s *StatementImplBase) Cancel(ctx context.Context) error {
 	s.executionMu.Lock()
 	defer s.executionMu.Unlock()
 	if s.activeExecution == nil {
 		return s.Base().ErrorHelper.InvalidState("no active query to cancel")
 	}
-	(*s.activeExecution)()
+	if hook, ok := s.Derived.(QueryInterrupter); ok {
+		if err := hook.InterruptQuery(ctx, *s.activeExecution); err != nil {
+			return err
+		}
+	} else {
+		(*s.activeExecution)()
+	}
 	s.activeExecution = nil
 	return nil
 }
