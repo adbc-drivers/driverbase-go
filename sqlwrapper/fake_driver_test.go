@@ -139,8 +139,12 @@ func (s *paramStatement) CreateStatement(stmt *StatementImplBase) (StatementImpl
 
 // newFakeStatement opens a statement on a fakeDriver, using paramStatement.
 func newFakeStatement(t *testing.T, d *fakeDriver) adbc.StatementWithContext {
+	return newFakeStatementWithFactory(t, d, &paramStatement{})
+}
+
+func newFakeStatementWithFactory(t *testing.T, d *fakeDriver, factory StatementFactory) adbc.StatementWithContext {
 	ctx := context.Background()
-	drv := NewDriver(memory.DefaultAllocator, "fake", "Fake", d).WithStatementFactory(&paramStatement{})
+	drv := NewDriver(memory.DefaultAllocator, "fake", "Fake", d).WithStatementFactory(factory)
 	db, err := drv.NewDatabaseWithContext(ctx, map[string]string{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close(ctx)) })

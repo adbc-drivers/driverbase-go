@@ -114,3 +114,39 @@ func TestCancelQuery(t *testing.T) {
 	require.False(t, current.Next())
 	require.ErrorAs(t, current.Err(), &cancelled)
 }
+
+type interruptStatement struct {
+	*StatementImplBase
+	interrupt func(context.Context, context.CancelFunc) error
+}
+
+func (s *interruptStatement) CreateStatement(base *StatementImplBase) (StatementImpl, error) {
+	return &interruptStatement{base, s.interrupt}, nil
+}
+
+func (s *interruptStatement) InterruptQuery(ctx context.Context, cancelQuery context.CancelFunc) error {
+	return s.interrupt(ctx, cancelQuery)
+}
+
+func TestQueryInterrupter(t *testing.T) {
+	d := &fakeDriver{}
+	cancelCtx := context.WithValue(context.Background(), testContextKey{}, "control")
+	var captured context.CancelFunc
+	stmt := newFakeStatementWithFactory(t, d, &interruptStatement{interrupt: func(ctx context.Context, cancelQuery context.CancelFunc) error {
+		require.Equal(t, cancelCtx, ctx)
+		captured = cancelQuery
+		return nil
+	}})
+	ctx := context.Background()
+	require.NoError(t, stmt.SetSqlQuery(ctx, "SELECT 1"))
+	reader, _, err := stmt.ExecuteQuery(ctx)
+	require.NoError(t, err)
+	defer reader.Release()
+	require.NoError(t, stmt.(driverbase.StatementCanceler).Cancel(cancelCtx))
+	require.NotNil(t, captured)
+	calls := d.Calls()
+	require.Len(t, calls, 1)
+	require.NoError(t, calls[0].ctx.Err())
+	captured()
+	require.ErrorIs(t, calls[0].ctx.Err(), context.Canceled)
+}
