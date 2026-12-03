@@ -618,7 +618,7 @@ var dbObjects = map[string]map[string][]driverbase.TableInfo{
 	},
 }
 
-// GetCatalogs implements driverbase.DbObjectsEnumeratorV2.
+// GetCatalogs implements driverbase.DbObjectsEnumerator.
 func (c *connectionImpl) GetCatalogs(ctx context.Context, catalogFilter *string) ([]string, error) {
 	catalogs := make([]string, 0, len(dbObjects))
 	for cat := range dbObjects {
@@ -629,7 +629,7 @@ func (c *connectionImpl) GetCatalogs(ctx context.Context, catalogFilter *string)
 	return catalogs, nil
 }
 
-// GetDBSchemasForCatalog implements driverbase.DbObjectsEnumeratorV2.
+// GetDBSchemasForCatalog implements driverbase.DbObjectsEnumerator.
 func (c *connectionImpl) GetDBSchemasForCatalog(ctx context.Context, catalog string, schemaFilter *string) ([]string, error) {
 	schemas, ok := dbObjects[catalog]
 	if !ok {
@@ -645,8 +645,8 @@ func (c *connectionImpl) GetDBSchemasForCatalog(ctx context.Context, catalog str
 	return dbSchemaNames, nil
 }
 
-// GetTablesForDBSchema implements driverbase.DbObjectsEnumeratorV2.
-func (c *connectionImpl) GetTablesForDBSchema(ctx context.Context, catalog string, schema string, tableFilter *string, columnFilter *string, includeColumns bool) ([]driverbase.TableInfo, error) {
+// GetTablesForDBSchema implements driverbase.DbObjectsEnumerator.
+func (c *connectionImpl) GetTablesForDBSchema(ctx context.Context, catalog string, schema string, tableFilter *string, columnFilter *string, tableTypes []string, includeColumns bool) ([]driverbase.TableInfo, error) {
 	schemas, ok := dbObjects[catalog]
 	if !ok {
 		return nil, fmt.Errorf("catalog %s not found", catalog)
@@ -657,6 +657,7 @@ func (c *connectionImpl) GetTablesForDBSchema(ctx context.Context, catalog strin
 		return nil, fmt.Errorf("dbSchema %s not found", schema)
 	}
 
+	tables = slices.Clone(tables)
 	slices.SortFunc(tables, func(a, b driverbase.TableInfo) int { return strings.Compare(a.TableName, b.TableName) })
 	return tables, nil
 }

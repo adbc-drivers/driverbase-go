@@ -102,7 +102,8 @@ type AutocommitSetter interface {
 type DbObjectsEnumerator interface {
 	GetCatalogs(ctx context.Context, catalogFilter *string) ([]string, error)
 	GetDBSchemasForCatalog(ctx context.Context, catalog string, schemaFilter *string) ([]string, error)
-	GetTablesForDBSchema(ctx context.Context, catalog string, schema string, tableFilter *string, columnFilter *string, includeColumns bool) ([]TableInfo, error)
+	// GetTablesForDBSchema retrieves tables in the given catalog/schema. If tableTypes is non-nil and nonempty, it can be used for filtering as well.
+	GetTablesForDBSchema(ctx context.Context, catalog string, schema string, tableFilter *string, columnFilter *string, tableTypes []string, includeColumns bool) ([]TableInfo, error)
 }
 
 // DbObjectsEnumeratorFactory generates a DbObjectsEnumerator that will be
@@ -173,8 +174,7 @@ func EnumerateObjects(ctx context.Context, helper DbObjectsEnumerator, alloc mem
 			for _, catalogDbSchema := range info.CatalogDbSchemas {
 				gTablesInner.Go(func() error {
 					includeColumns := depth == adbc.ObjectDepthColumns
-					// TODO: pass in table type filters
-					tables, err := helper.GetTablesForDBSchema(ctxTablesInner, ValueOrZero(info.CatalogName), ValueOrZero(catalogDbSchema.DbSchemaName), tableName, columnName, includeColumns)
+					tables, err := helper.GetTablesForDBSchema(ctxTablesInner, ValueOrZero(info.CatalogName), ValueOrZero(catalogDbSchema.DbSchemaName), tableName, columnName, tableType, includeColumns)
 					if err != nil {
 						return err
 					}
