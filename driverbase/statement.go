@@ -98,12 +98,10 @@ func (st *StatementImplBase) Close(ctx context.Context) error {
 }
 
 func (st *StatementImplBase) Bind(ctx context.Context, values arrow.RecordBatch) error {
-	defer values.Release()
 	return st.ErrorHelper.Errorf(adbc.StatusNotImplemented, "bind")
 }
 
 func (st *StatementImplBase) BindStream(ctx context.Context, stream array.RecordReader) error {
-	defer stream.Release()
 	return st.ErrorHelper.Errorf(adbc.StatusNotImplemented, "bind stream")
 }
 

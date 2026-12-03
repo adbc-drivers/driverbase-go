@@ -839,3 +839,13 @@ func TestRequiredList(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(`["d", "e", "f"]`), &v))
 	assert.Equal(t, driverbase.RequiredList([]string{"d", "e", "f"}), v)
 }
+
+func TestDefaultBindPreservesCallerReference(t *testing.T) {
+	batch := array.NewRecordBatch(arrow.NewSchema(nil, nil), nil, 0)
+	defer batch.Release()
+
+	var stmt driverbase.StatementImplBase
+	var bindErr adbc.Error
+	require.ErrorAs(t, stmt.Bind(context.Background(), batch), &bindErr)
+	require.Equal(t, adbc.StatusNotImplemented, bindErr.Code)
+}
