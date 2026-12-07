@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/adbc-drivers/driverbase-go/driverbase"
+
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 )
@@ -27,6 +29,9 @@ import (
 // sqlRecordReaderImpl implements RecordReaderImpl interface for SQL result sets.
 // This is the row-wise implementation that BaseRecordReader converts to batch-wise.
 type sqlRecordReaderImpl struct {
+	queryCtx    context.Context
+	errorHelper *driverbase.ErrorHelper
+	finish      func()
 	// Current result set data
 	rows        *LoggingRows
 	columnTypes []*sql.ColumnType
@@ -49,6 +54,12 @@ type sqlRecordReaderImpl struct {
 // For SQL queries with bind parameters, this method executes the query with the
 // specific parameter set (rec[rowIdx]) and returns the resulting schema.
 func (s *sqlRecordReaderImpl) NextResultSet(ctx context.Context, rec arrow.RecordBatch, rowIdx int) (schema *arrow.Schema, err error) {
+	ctx = s.queryCtx
+	defer func() {
+		if err != nil && ctx.Err() != nil {
+			err = s.errorHelper.Cancelled("query cancelled")
+		}
+	}()
 	// Close any previous result set
 	if s.rows != nil {
 		if err := s.rows.Close(); err != nil {
@@ -147,8 +158,14 @@ func (s *sqlRecordReaderImpl) BeginAppending(builder *array.RecordBuilder) error
 // AppendRows reads one row from the SQL result set and appends it to the Arrow record builder.
 // Returns io.EOF when no more rows are available in the current result set.
 func (s *sqlRecordReaderImpl) AppendRows(builder *array.RecordBuilder) (int64, int64, error) {
+	if s.queryCtx.Err() != nil {
+		return 0, 0, s.errorHelper.Cancelled("query cancelled")
+	}
 	// Try to advance to the next row
 	if !s.rows.Next() {
+		if s.queryCtx.Err() != nil {
+			return 0, 0, s.errorHelper.Cancelled("query cancelled")
+		}
 		// Check for SQL errors first
 		if err := s.rows.Err(); err != nil {
 			return 0, 0, err
@@ -176,6 +193,7 @@ func (s *sqlRecordReaderImpl) AppendRows(builder *array.RecordBuilder) (int64, i
 
 // Close closes the underlying SQL rows and releases resources.
 func (s *sqlRecordReaderImpl) Close() error {
+	defer s.finish()
 	var err error
 
 	// Close the current result set

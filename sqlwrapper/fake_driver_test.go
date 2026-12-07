@@ -40,8 +40,9 @@ type fakeCall struct {
 // fakeDriver is a database/sql driver that records the queries it receives
 // and answers every query with a single BIGINT column and one row.
 type fakeDriver struct {
-	mu    sync.Mutex
-	calls []fakeCall
+	queryStarted chan struct{}
+	mu           sync.Mutex
+	calls        []fakeCall
 }
 
 func (d *fakeDriver) Open(string) (driver.Conn, error) { return &fakeConn{d: d}, nil }
@@ -86,6 +87,11 @@ func (c *fakeConn) CheckNamedValue(*driver.NamedValue) error { return nil }
 
 func (c *fakeConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	c.d.record(ctx, query, args)
+	if c.d.queryStarted != nil {
+		close(c.d.queryStarted)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	return &fakeRows{}, nil
 }
 
@@ -133,8 +139,12 @@ func (s *paramStatement) CreateStatement(stmt *StatementImplBase) (StatementImpl
 
 // newFakeStatement opens a statement on a fakeDriver, using paramStatement.
 func newFakeStatement(t *testing.T, d *fakeDriver) adbc.StatementWithContext {
+	return newFakeStatementWithFactory(t, d, &paramStatement{})
+}
+
+func newFakeStatementWithFactory(t *testing.T, d *fakeDriver, factory StatementFactory) adbc.StatementWithContext {
 	ctx := context.Background()
-	drv := NewDriver(memory.DefaultAllocator, "fake", "Fake", d).WithStatementFactory(&paramStatement{})
+	drv := NewDriver(memory.DefaultAllocator, "fake", "Fake", d).WithStatementFactory(factory)
 	db, err := drv.NewDatabaseWithContext(ctx, map[string]string{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close(ctx)) })
