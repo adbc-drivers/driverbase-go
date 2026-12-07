@@ -24,6 +24,7 @@ package driverbase
 
 import (
 	"fmt"
+	"maps"
 	"sort"
 
 	"github.com/apache/arrow-adbc/go/adbc"
@@ -104,6 +105,13 @@ func DefaultDriverInfo(name string) *DriverInfo {
 type DriverInfo struct {
 	name string
 	info map[adbc.InfoCode]any
+}
+
+func (di *DriverInfo) Clone() *DriverInfo {
+	return &DriverInfo{
+		name: di.name,
+		info: maps.Clone(di.info),
+	}
 }
 
 func (di *DriverInfo) GetName() string { return di.name }
