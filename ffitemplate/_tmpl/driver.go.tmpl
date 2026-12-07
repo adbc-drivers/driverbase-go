@@ -1199,17 +1199,17 @@ func {{.Prefix}}ConnectionGetStatistics(cnxn *C.struct_AdbcConnection, catalog, 
 func {{.Prefix}}ConnectionGetStatisticNames(cnxn *C.struct_AdbcConnection, out *C.struct_ArrowArrayStream, err *C.struct_AdbcError) (code C.AdbcStatusCode) {
 	defer func() {
 		if e := recover(); e != nil {
-			code = poison(err, "AdbcConnectionGetStatistics", e)
+			code = poison(err, "AdbcConnectionGetStatisticNames", e)
 		}
 	}()
-	conn := checkConnInit(cnxn, err, "AdbcConnectionGetStatistics")
+	conn := checkConnInit(cnxn, err, "AdbcConnectionGetStatisticNames")
 	if conn == nil {
 		return C.ADBC_STATUS_INVALID_STATE
 	}
 
 	gs, ok := conn.cnxn.(adbc.ConnectionGetStatistics)
 	if !ok {
-		setErr(err, "AdbcConnectionGetStatistics: not supported")
+		setErr(err, "AdbcConnectionGetStatisticNames: not supported")
 		return C.ADBC_STATUS_NOT_IMPLEMENTED
 	}
 
@@ -1832,6 +1832,8 @@ func releasePartitions(partitions *C.struct_AdbcPartitions) {
 	partitions.partitions = nil
 	partitions.partition_lengths = nil
 	partitions.private_data = nil
+	partitions.num_partitions = 0
+	partitions.release = nil
 }
 
 //export {{.Prefix}}StatementExecutePartitions
