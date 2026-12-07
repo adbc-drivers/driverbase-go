@@ -32,13 +32,15 @@ import (
 	"strings"
 
 	"github.com/apache/arrow-adbc/go/adbc"
+	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 )
 
 var (
 	// This is set by the build system
-	infoDriverVersion      string
-	infoDriverArrowVersion string
+	infoDriverVersion string
+	// Test binaries and some build modes omit dependency build metadata.
+	infoDriverArrowVersion = "v" + arrow.PkgVersion
 )
 
 func init() {
@@ -47,7 +49,7 @@ func init() {
 		// untracked files, which isn't what I want
 		for _, dep := range info.Deps {
 			switch {
-			case strings.HasPrefix(dep.Path, "github.com/apache/arrow-go/"):
+			case strings.HasPrefix(dep.Path, "github.com/apache/arrow-go/") && dep.Version != "":
 				infoDriverArrowVersion = dep.Version
 			}
 		}
