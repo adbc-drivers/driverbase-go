@@ -102,13 +102,119 @@ type AutocommitSetter interface {
 type DbObjectsEnumerator interface {
 	GetCatalogs(ctx context.Context, catalogFilter *string) ([]string, error)
 	GetDBSchemasForCatalog(ctx context.Context, catalog string, schemaFilter *string) ([]string, error)
-	GetTablesForDBSchema(ctx context.Context, catalog string, schema string, tableFilter *string, columnFilter *string, includeColumns bool) ([]TableInfo, error)
+	// GetTablesForDBSchema retrieves tables in the given catalog/schema. If tableTypes is non-nil and nonempty, it can be used for filtering as well.
+	GetTablesForDBSchema(ctx context.Context, catalog string, schema string, tableFilter *string, columnFilter *string, tableTypes []string, includeColumns bool) ([]TableInfo, error)
 }
 
 // DbObjectsEnumeratorFactory generates a DbObjectsEnumerator that will be
 // used for a particular GetObjects call, allowing internally consistent
 // caching without needing global state.
 type DbObjectsEnumeratorFactory func(context.Context) (DbObjectsEnumerator, error)
+
+func EnumerateObjects(ctx context.Context, helper DbObjectsEnumerator, alloc memory.Allocator, concurrency int, depth adbc.ObjectDepth, catalog *string, dbSchema *string, tableName *string, columnName *string, tableType []string) (array.RecordReader, error) {
+	catalogs, err := helper.GetCatalogs(ctx, catalog)
+	if err != nil {
+		return nil, err
+	}
+
+	bufferSize := len(catalogs)
+	addCatalogCh := make(chan GetObjectsInfo, bufferSize)
+	errCh := make(chan error, 1)
+	go func() {
+		defer close(addCatalogCh)
+		for _, cat := range catalogs {
+			addCatalogCh <- GetObjectsInfo{CatalogName: new(cat)}
+		}
+	}()
+
+	if depth == adbc.ObjectDepthCatalogs {
+		close(errCh)
+		return BuildGetObjectsRecordReader(alloc, addCatalogCh, errCh)
+	}
+
+	g, ctxG := errgroup.WithContext(ctx)
+
+	gSchemas, ctxSchemas := errgroup.WithContext(ctxG)
+	gSchemas.SetLimit(concurrency)
+	addDbSchemasCh := make(chan GetObjectsInfo, bufferSize)
+	for info := range addCatalogCh {
+		gSchemas.Go(func() error {
+			dbSchemas, err := helper.GetDBSchemasForCatalog(ctxSchemas, ValueOrZero(info.CatalogName), dbSchema)
+			if err != nil {
+				return err
+			}
+
+			info.CatalogDbSchemas = make([]DBSchemaInfo, len(dbSchemas))
+			for i, sch := range dbSchemas {
+				info.CatalogDbSchemas[i] = DBSchemaInfo{DbSchemaName: new(sch)}
+			}
+
+			addDbSchemasCh <- info
+
+			return nil
+		})
+	}
+
+	g.Go(func() error { defer close(addDbSchemasCh); return gSchemas.Wait() })
+
+	if depth == adbc.ObjectDepthDBSchemas {
+		rdr, err := BuildGetObjectsRecordReader(alloc, addDbSchemasCh, errCh)
+		return rdr, errors.Join(err, g.Wait())
+	}
+
+	gTables, ctxTables := errgroup.WithContext(ctxG)
+	gTables.SetLimit(concurrency)
+	addTablesCh := make(chan GetObjectsInfo, bufferSize)
+	for info := range addDbSchemasCh {
+
+		gTables.Go(func() error {
+			gTablesInner, ctxTablesInner := errgroup.WithContext(ctxTables)
+			gTablesInner.SetLimit(concurrency)
+			dbSchemaInfoCh := make(chan DBSchemaInfo, len(info.CatalogDbSchemas))
+			for _, catalogDbSchema := range info.CatalogDbSchemas {
+				gTablesInner.Go(func() error {
+					includeColumns := depth == adbc.ObjectDepthColumns
+					tables, err := helper.GetTablesForDBSchema(ctxTablesInner, ValueOrZero(info.CatalogName), ValueOrZero(catalogDbSchema.DbSchemaName), tableName, columnName, tableType, includeColumns)
+					if err != nil {
+						return err
+					}
+
+					if len(tableType) > 0 {
+						filtered := tables[:0]
+						for _, t := range tables {
+							if slices.Contains(tableType, t.TableType) {
+								filtered = append(filtered, t)
+							}
+						}
+						tables = filtered
+					}
+
+					catalogDbSchema.DbSchemaTables = tables
+					dbSchemaInfoCh <- catalogDbSchema
+
+					return nil
+				})
+			}
+
+			g.Go(func() error { defer close(dbSchemaInfoCh); return gTablesInner.Wait() })
+
+			var i int
+			for dbSchema := range dbSchemaInfoCh {
+				info.CatalogDbSchemas[i] = dbSchema
+				i++
+			}
+
+			addTablesCh <- info
+
+			return nil
+		})
+	}
+
+	g.Go(func() error { defer close(addTablesCh); return gTables.Wait() })
+
+	rdr, err := BuildGetObjectsRecordReader(alloc, addTablesCh, errCh)
+	return rdr, errors.Join(err, g.Wait())
+}
 
 // Connection is the interface satisfied by the result of the NewConnection constructor,
 // given that an input is provided satisfying the ConnectionImpl interface.
@@ -413,7 +519,6 @@ func getInitialSpanAttributes(driverInfo *DriverInfo) []attribute.KeyValue {
 	return attrs
 }
 
-// GetObjects implements Connection.
 func (cnxn *connection) GetObjects(ctx context.Context, depth adbc.ObjectDepth, catalog *string, dbSchema *string, tableName *string, columnName *string, tableType []string) (array.RecordReader, error) {
 	// If the dbObjectsEnumerator has not been set, then the driver implementer has elected to provide their own GetObjects implementation
 	if cnxn.dbObjectsEnumeratorFactory == nil {
@@ -425,108 +530,8 @@ func (cnxn *connection) GetObjects(ctx context.Context, depth adbc.ObjectDepth, 
 		return nil, err
 	}
 
-	catalogs, err := helper.GetCatalogs(ctx, catalog)
-	if err != nil {
-		return nil, err
-	}
-
-	bufferSize := len(catalogs)
-	addCatalogCh := make(chan GetObjectsInfo, bufferSize)
-	errCh := make(chan error, 1)
-	go func() {
-		defer close(addCatalogCh)
-		for _, cat := range catalogs {
-			addCatalogCh <- GetObjectsInfo{CatalogName: new(cat)}
-		}
-	}()
-
-	if depth == adbc.ObjectDepthCatalogs {
-		close(errCh)
-		return BuildGetObjectsRecordReader(cnxn.Base().Alloc, addCatalogCh, errCh)
-	}
-
-	g, ctxG := errgroup.WithContext(ctx)
-
-	gSchemas, ctxSchemas := errgroup.WithContext(ctxG)
-	gSchemas.SetLimit(cnxn.concurrency)
-	addDbSchemasCh := make(chan GetObjectsInfo, bufferSize)
-	for info := range addCatalogCh {
-		gSchemas.Go(func() error {
-			dbSchemas, err := helper.GetDBSchemasForCatalog(ctxSchemas, ValueOrZero(info.CatalogName), dbSchema)
-			if err != nil {
-				return err
-			}
-
-			info.CatalogDbSchemas = make([]DBSchemaInfo, len(dbSchemas))
-			for i, sch := range dbSchemas {
-				info.CatalogDbSchemas[i] = DBSchemaInfo{DbSchemaName: new(sch)}
-			}
-
-			addDbSchemasCh <- info
-
-			return nil
-		})
-	}
-
-	g.Go(func() error { defer close(addDbSchemasCh); return gSchemas.Wait() })
-
-	if depth == adbc.ObjectDepthDBSchemas {
-		rdr, err := BuildGetObjectsRecordReader(cnxn.Base().Alloc, addDbSchemasCh, errCh)
-		return rdr, errors.Join(err, g.Wait())
-	}
-
-	gTables, ctxTables := errgroup.WithContext(ctxG)
-	gTables.SetLimit(cnxn.concurrency)
-	addTablesCh := make(chan GetObjectsInfo, bufferSize)
-	for info := range addDbSchemasCh {
-
-		gTables.Go(func() error {
-			gTablesInner, ctxTablesInner := errgroup.WithContext(ctxTables)
-			gTablesInner.SetLimit(cnxn.concurrency)
-			dbSchemaInfoCh := make(chan DBSchemaInfo, len(info.CatalogDbSchemas))
-			for _, catalogDbSchema := range info.CatalogDbSchemas {
-				gTablesInner.Go(func() error {
-					includeColumns := depth == adbc.ObjectDepthColumns
-					tables, err := helper.GetTablesForDBSchema(ctxTablesInner, ValueOrZero(info.CatalogName), ValueOrZero(catalogDbSchema.DbSchemaName), tableName, columnName, includeColumns)
-					if err != nil {
-						return err
-					}
-
-					if len(tableType) > 0 {
-						filtered := tables[:0]
-						for _, t := range tables {
-							if slices.Contains(tableType, t.TableType) {
-								filtered = append(filtered, t)
-							}
-						}
-						tables = filtered
-					}
-
-					catalogDbSchema.DbSchemaTables = tables
-					dbSchemaInfoCh <- catalogDbSchema
-
-					return nil
-				})
-			}
-
-			g.Go(func() error { defer close(dbSchemaInfoCh); return gTablesInner.Wait() })
-
-			var i int
-			for dbSchema := range dbSchemaInfoCh {
-				info.CatalogDbSchemas[i] = dbSchema
-				i++
-			}
-
-			addTablesCh <- info
-
-			return nil
-		})
-	}
-
-	g.Go(func() error { defer close(addTablesCh); return gTables.Wait() })
-
-	rdr, err := BuildGetObjectsRecordReader(cnxn.Base().Alloc, addTablesCh, errCh)
-	return rdr, errors.Join(err, g.Wait())
+	// TODO: support for exact match
+	return EnumerateObjects(ctx, helper, cnxn.Base().Alloc, cnxn.concurrency, depth, catalog, dbSchema, tableName, columnName, tableType)
 }
 
 func (cnxn *connection) GetOption(ctx context.Context, key string) (string, error) {

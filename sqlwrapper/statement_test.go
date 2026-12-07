@@ -18,6 +18,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/adbc-drivers/driverbase-go/driverbase"
 	"github.com/apache/arrow-adbc/go/adbc"
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
@@ -55,17 +56,97 @@ func TestExecuteQueryContextValues(t *testing.T) {
 	require.NoError(t, err)
 	defer reader.Release()
 	cancel()
-	var values []int64
-	for reader.Next() {
-		values = append(values, reader.RecordBatch().Column(0).(*array.Int64).Int64Values()...)
-	}
-	require.NoError(t, reader.Err())
-	assert.Equal(t, []int64{1}, values)
-
 	calls := d.Calls()
 	require.Len(t, calls, 1)
 	// The query sees the values of the caller's context, but not its
 	// cancellation.
 	assert.Equal(t, "value", calls[0].ctx.Value(testContextKey{}))
 	assert.NoError(t, calls[0].ctx.Err())
+	var values []int64
+	for reader.Next() {
+		values = append(values, reader.RecordBatch().Column(0).(*array.Int64).Int64Values()...)
+	}
+	require.NoError(t, reader.Err())
+	assert.Equal(t, []int64{1}, values)
+}
+
+func TestDefaultStatementCancel(t *testing.T) {
+	stmt := newFakeStatement(t, &fakeDriver{})
+	err := stmt.(driverbase.StatementCanceler).Cancel(context.Background())
+	var adbcErr adbc.Error
+	require.ErrorAs(t, err, &adbcErr)
+	require.Equal(t, adbc.StatusInvalidState, adbcErr.Code)
+}
+
+func TestCancelQuery(t *testing.T) {
+	ctx := context.Background()
+	d := &fakeDriver{queryStarted: make(chan struct{})}
+	st := newFakeStatement(t, d)
+	cancel := st.(driverbase.StatementCanceler).Cancel
+	require.Error(t, cancel(ctx))
+	require.NoError(t, st.SetSqlQuery(ctx, "SELECT 1"))
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := st.ExecuteQuery(ctx)
+		done <- err
+	}()
+	<-d.queryStarted
+	require.NoError(t, cancel(ctx))
+	var cancelled adbc.Error
+	require.ErrorAs(t, <-done, &cancelled)
+	require.Equal(t, adbc.StatusCancelled, cancelled.Code)
+	d.queryStarted = nil
+	reader, _, err := st.ExecuteQuery(ctx)
+	require.NoError(t, err)
+	defer reader.Release()
+	require.NoError(t, cancel(ctx))
+	require.False(t, reader.Next())
+	require.ErrorAs(t, reader.Err(), &cancelled)
+	require.Equal(t, adbc.StatusCancelled, cancelled.Code)
+	require.Error(t, cancel(ctx))
+	stale, _, err := st.ExecuteQuery(ctx)
+	require.NoError(t, err)
+	current, _, err := st.ExecuteQuery(ctx)
+	require.NoError(t, err)
+	defer current.Release()
+	stale.Release()
+	require.NoError(t, cancel(ctx))
+	require.False(t, current.Next())
+	require.ErrorAs(t, current.Err(), &cancelled)
+}
+
+type interruptStatement struct {
+	*StatementImplBase
+	interrupt func(context.Context, context.CancelFunc) error
+}
+
+func (s *interruptStatement) CreateStatement(base *StatementImplBase) (StatementImpl, error) {
+	return &interruptStatement{base, s.interrupt}, nil
+}
+
+func (s *interruptStatement) InterruptQuery(ctx context.Context, cancelQuery context.CancelFunc) error {
+	return s.interrupt(ctx, cancelQuery)
+}
+
+func TestQueryInterrupter(t *testing.T) {
+	d := &fakeDriver{}
+	cancelCtx := context.WithValue(context.Background(), testContextKey{}, "control")
+	var captured context.CancelFunc
+	stmt := newFakeStatementWithFactory(t, d, &interruptStatement{interrupt: func(ctx context.Context, cancelQuery context.CancelFunc) error {
+		require.Equal(t, cancelCtx, ctx)
+		captured = cancelQuery
+		return nil
+	}})
+	ctx := context.Background()
+	require.NoError(t, stmt.SetSqlQuery(ctx, "SELECT 1"))
+	reader, _, err := stmt.ExecuteQuery(ctx)
+	require.NoError(t, err)
+	defer reader.Release()
+	require.NoError(t, stmt.(driverbase.StatementCanceler).Cancel(cancelCtx))
+	require.NotNil(t, captured)
+	calls := d.Calls()
+	require.Len(t, calls, 1)
+	require.NoError(t, calls[0].ctx.Err())
+	captured()
+	require.ErrorIs(t, calls[0].ctx.Err(), context.Canceled)
 }

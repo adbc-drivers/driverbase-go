@@ -40,6 +40,7 @@ const (
 )
 
 type StatementImpl interface {
+	StatementCanceler
 	adbc.StatementWithContext
 	adbc.StatementExecuteSchema
 	adbc.GetSetOptionsWithContext
@@ -88,17 +89,19 @@ func (st *StatementImplBase) Base() *StatementImplBase {
 	return st
 }
 
+func (st *StatementImplBase) Cancel(context.Context) error {
+	return st.ErrorHelper.InvalidState("no active query to cancel")
+}
+
 func (st *StatementImplBase) Close(ctx context.Context) error {
 	return nil
 }
 
 func (st *StatementImplBase) Bind(ctx context.Context, values arrow.RecordBatch) error {
-	defer values.Release()
 	return st.ErrorHelper.Errorf(adbc.StatusNotImplemented, "bind")
 }
 
 func (st *StatementImplBase) BindStream(ctx context.Context, stream array.RecordReader) error {
-	defer stream.Release()
 	return st.ErrorHelper.Errorf(adbc.StatusNotImplemented, "bind stream")
 }
 
