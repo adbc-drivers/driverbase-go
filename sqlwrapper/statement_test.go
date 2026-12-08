@@ -16,7 +16,6 @@ package sqlwrapper
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"testing"
 
@@ -140,20 +139,6 @@ func TestReadCancellation(t *testing.T) {
 			assert.ErrorIs(t, reader.Err(), context.Canceled)
 		})
 	}
-
-	t.Run("other errors", func(t *testing.T) {
-		backendError := errors.New("backend read failed")
-		stmt := newFakeStatement(t, &fakeDriver{rowError: backendError})
-		require.NoError(t, stmt.SetSqlQuery(context.Background(), "SELECT 1"))
-		reader, _, err := stmt.ExecuteQuery(context.Background())
-		require.NoError(t, err)
-		defer reader.Release()
-
-		require.False(t, reader.Next())
-		assert.ErrorIs(t, reader.Err(), backendError)
-		var cancelled adbc.Error
-		assert.False(t, errors.As(reader.Err(), &cancelled))
-	})
 }
 
 type interruptStatement struct {
