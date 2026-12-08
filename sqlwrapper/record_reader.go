@@ -17,6 +17,7 @@ package sqlwrapper
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 
@@ -168,6 +169,9 @@ func (s *sqlRecordReaderImpl) AppendRows(builder *array.RecordBuilder) (int64, i
 		}
 		// Check for SQL errors first
 		if err := s.rows.Err(); err != nil {
+			if errors.Is(err, context.Canceled) {
+				err = s.errorHelper.WrapCancelled(err, "query cancelled")
+			}
 			return 0, 0, err
 		}
 		// No more rows available
@@ -176,6 +180,9 @@ func (s *sqlRecordReaderImpl) AppendRows(builder *array.RecordBuilder) (int64, i
 
 	// Scan the current row values into our holders
 	if err := s.rows.Scan(s.valuePtrs...); err != nil {
+		if errors.Is(err, context.Canceled) {
+			err = s.errorHelper.WrapCancelled(err, "query cancelled")
+		}
 		return 0, 0, err
 	}
 
