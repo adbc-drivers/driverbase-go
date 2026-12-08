@@ -41,7 +41,6 @@ type fakeCall struct {
 // and answers every query with a single BIGINT column and one row.
 type fakeDriver struct {
 	queryStarted chan struct{}
-	rowError     error
 	mu           sync.Mutex
 	calls        []fakeCall
 }
@@ -93,7 +92,7 @@ func (c *fakeConn) QueryContext(ctx context.Context, query string, args []driver
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	return &fakeRows{rowError: c.d.rowError}, nil
+	return &fakeRows{}, nil
 }
 
 func (c *fakeConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
@@ -102,8 +101,7 @@ func (c *fakeConn) ExecContext(ctx context.Context, query string, args []driver.
 }
 
 type fakeRows struct {
-	done     bool
-	rowError error
+	done bool
 }
 
 func (r *fakeRows) Columns() []string { return []string{"x"} }
@@ -111,9 +109,6 @@ func (r *fakeRows) Columns() []string { return []string{"x"} }
 func (r *fakeRows) Close() error { return nil }
 
 func (r *fakeRows) Next(dest []driver.Value) error {
-	if r.rowError != nil {
-		return r.rowError
-	}
 	if r.done {
 		return io.EOF
 	}
