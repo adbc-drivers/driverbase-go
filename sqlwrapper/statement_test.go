@@ -16,6 +16,8 @@ package sqlwrapper
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/adbc-drivers/driverbase-go/driverbase"
@@ -113,6 +115,45 @@ func TestCancelQuery(t *testing.T) {
 	require.NoError(t, cancel(ctx))
 	require.False(t, current.Next())
 	require.ErrorAs(t, current.Err(), &cancelled)
+}
+
+func TestReadCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"context", context.Canceled},
+		{"wrapped context", fmt.Errorf("fetch rows: %w", context.Canceled)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stmt := newFakeStatement(t, &fakeDriver{rowError: tc.err})
+			require.NoError(t, stmt.SetSqlQuery(context.Background(), "SELECT 1"))
+			reader, _, err := stmt.ExecuteQuery(context.Background())
+			require.NoError(t, err)
+			defer reader.Release()
+
+			require.False(t, reader.Next())
+			var cancelled adbc.Error
+			require.ErrorAs(t, reader.Err(), &cancelled)
+			assert.Equal(t, adbc.StatusCancelled, cancelled.Code)
+			assert.Contains(t, cancelled.Msg, "query cancelled")
+			assert.ErrorIs(t, reader.Err(), context.Canceled)
+		})
+	}
+
+	t.Run("other errors", func(t *testing.T) {
+		backendError := errors.New("backend read failed")
+		stmt := newFakeStatement(t, &fakeDriver{rowError: backendError})
+		require.NoError(t, stmt.SetSqlQuery(context.Background(), "SELECT 1"))
+		reader, _, err := stmt.ExecuteQuery(context.Background())
+		require.NoError(t, err)
+		defer reader.Release()
+
+		require.False(t, reader.Next())
+		assert.ErrorIs(t, reader.Err(), backendError)
+		var cancelled adbc.Error
+		assert.False(t, errors.As(reader.Err(), &cancelled))
+	})
 }
 
 type interruptStatement struct {
