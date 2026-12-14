@@ -223,6 +223,12 @@ type Connection interface {
 	adbc.GetSetOptionsWithContext
 }
 
+// ConnectionIsValid checks whether the connection is still usable.
+// Drivers may implement this interface to support explicit validity checks.
+type ConnectionIsValid interface {
+	IsValid(context.Context) error
+}
+
 // ConnectionImplBase is a struct that provides default implementations of the
 // ConnectionImpl interface. It is meant to be used as a composite struct for a
 // driver's ConnectionImpl implementation.
@@ -483,6 +489,14 @@ func (b *ConnectionBuilder) Connection() Connection {
 	conn := b.connection
 	b.connection = nil
 	return conn
+}
+
+func (cnxn *connection) IsValid(ctx context.Context) error {
+	validator, ok := cnxn.ConnectionImpl.(ConnectionIsValid)
+	if !ok {
+		return cnxn.Base().ErrorHelper.Errorf(adbc.StatusNotImplemented, "IsValid")
+	}
+	return validator.IsValid(ctx)
 }
 
 func (cnxn *ConnectionImplBase) GetTraceParent() string {
