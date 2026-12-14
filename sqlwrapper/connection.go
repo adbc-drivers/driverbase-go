@@ -318,3 +318,21 @@ func (c *ConnectionImplBase) ClearPending() error {
 }
 
 var _ ConnectionImpl = (*ConnectionImplBase)(nil)
+
+// IsValid pings the dedicated session for this connection.
+func (c *ConnectionImplBase) IsValid(ctx context.Context) error {
+	err := c.Conn.PingContext(ctx)
+	if err == nil {
+		return nil
+	}
+	switch ctx.Err() {
+	case context.Canceled:
+		return c.ErrorHelper.WrapCancelled(err, "ping connection")
+	case context.DeadlineExceeded:
+		return c.ErrorHelper.WrapTimeout(err, "ping connection")
+	default:
+		return c.ErrorHelper.WrapIO(err, "ping connection")
+	}
+}
+
+var _ driverbase.ConnectionIsValid = (*ConnectionImplBase)(nil)

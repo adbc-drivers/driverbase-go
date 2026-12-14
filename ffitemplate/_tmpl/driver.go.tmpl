@@ -62,6 +62,8 @@ import (
 	"runtime"
 	"runtime/cgo"
 	"slices"
+	"strconv"
+	"time"
 	"strings"
 	"sync/atomic"
 	"unsafe"
@@ -768,11 +770,40 @@ func {{.Prefix}}DatabaseSetOptionInt(db *C.struct_AdbcDatabase, key *C.cchar_t, 
 	return C.ADBC_STATUS_OK
 }
 
+const (
+	optionIsValid = "adbc.connection.is_valid"
+	optionIsValidTimeout = "adbc.connection.is_valid.timeout_ms"
+)
+
 type cConn struct {
 	driverbase.CancellableContext
 
 	cnxn     driverbase.Connection
 	initArgs map[string]string
+	validityTimeout time.Duration
+}
+
+func (conn *cConn) setValidityTimeout(ms int64) error {
+	if ms < 0 || ms > math.MaxInt64/int64(time.Millisecond) {
+		return adbc.Error{Code: adbc.StatusInvalidArgument, Msg: errPrefix + "invalid " + optionIsValidTimeout}
+	}
+	conn.validityTimeout = time.Duration(ms) * time.Millisecond
+	return nil
+}
+
+func (conn *cConn) isValid() error {
+	validator, ok := conn.cnxn.(driverbase.ConnectionIsValid)
+	if !ok {
+		return adbc.Error{Code: adbc.StatusNotImplemented, Msg: errPrefix + "connection validity checks are unsupported"}
+	}
+	ctx := conn.NewContext()
+	defer conn.FinishContext(ctx)
+	if conn.validityTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, conn.validityTimeout)
+		defer cancel()
+	}
+	return validator.IsValid(ctx)
 }
 
 func checkConnAlloc(cnxn *C.struct_AdbcConnection, err *C.struct_AdbcError, fname string) bool {
@@ -816,7 +847,14 @@ func {{.Prefix}}ConnectionGetOption(db *C.struct_AdbcConnection, key *C.cchar_t,
 		return C.ADBC_STATUS_INVALID_STATE
 	}
 
-	val, e := conn.cnxn.GetOption(conn.NewContext(), C.GoString(key))
+	k := C.GoString(key)
+	if k == optionIsValid {
+		if e := conn.isValid(); e != nil {
+			return C.AdbcStatusCode(errToAdbcErr(err, e))
+		}
+		return exportStringOption("true", value, length)
+	}
+	val, e := conn.cnxn.GetOption(conn.NewContext(), k)
 	if e != nil {
 		return C.AdbcStatusCode(errToAdbcErr(err, e))
 	}
@@ -871,7 +909,15 @@ func {{.Prefix}}ConnectionGetOptionInt(db *C.struct_AdbcConnection, key *C.cchar
 		return C.ADBC_STATUS_INVALID_STATE
 	}
 
-	val, e := conn.cnxn.GetOptionInt(conn.NewContext(), C.GoString(key))
+	k := C.GoString(key)
+	if k == optionIsValid {
+		if e := conn.isValid(); e != nil {
+			return C.AdbcStatusCode(errToAdbcErr(err, e))
+		}
+		*value = 1
+		return C.ADBC_STATUS_OK
+	}
+	val, e := conn.cnxn.GetOptionInt(conn.NewContext(), k)
 	*value = C.int64_t(val)
 	return C.AdbcStatusCode(errToAdbcErr(err, e))
 }
@@ -909,9 +955,17 @@ func {{.Prefix}}ConnectionSetOption(cnxn *C.struct_AdbcConnection, key, val *C.c
 	}
 	conn := getFromHandle[cConn](cnxn.private_data)
 
+	k, v := C.GoString(key), C.GoString(val)
+	if k == optionIsValidTimeout {
+		ms, e := strconv.ParseInt(v, 10, 64)
+		if e != nil {
+			setErr(err, "invalid " + optionIsValidTimeout)
+			return C.ADBC_STATUS_INVALID_ARGUMENT
+		}
+		return C.AdbcStatusCode(errToAdbcErr(err, conn.setValidityTimeout(ms)))
+	}
 	if conn.cnxn == nil {
 		// not yet initialized
-		k, v := C.GoString(key), C.GoString(val)
 		if conn.initArgs == nil {
 			conn.initArgs = map[string]string{}
 		}
@@ -919,7 +973,7 @@ func {{.Prefix}}ConnectionSetOption(cnxn *C.struct_AdbcConnection, key, val *C.c
 		return C.ADBC_STATUS_OK
 	}
 
-	e := conn.cnxn.SetOption(conn.NewContext(), C.GoString(key), C.GoString(val))
+	e := conn.cnxn.SetOption(conn.NewContext(), k, v)
 	return C.AdbcStatusCode(errToAdbcErr(err, e))
 }
 
@@ -966,12 +1020,19 @@ func {{.Prefix}}ConnectionSetOptionInt(db *C.struct_AdbcConnection, key *C.cchar
 			code = poison(err, "AdbcConnectionSetOptionInt", e)
 		}
 	}()
-	conn := checkConnInit(db, err, "AdbcConnectionSetOptionInt")
-	if conn == nil {
+	if !checkConnAlloc(db, err, "AdbcConnectionSetOptionInt") {
 		return C.ADBC_STATUS_INVALID_STATE
 	}
-
-	e := conn.cnxn.SetOptionInt(conn.NewContext(), C.GoString(key), int64(value))
+	conn := getFromHandle[cConn](db.private_data)
+	k := C.GoString(key)
+	if k == optionIsValidTimeout {
+		return C.AdbcStatusCode(errToAdbcErr(err, conn.setValidityTimeout(int64(value))))
+	}
+	if conn.cnxn == nil {
+		setErr(err, "AdbcConnectionSetOptionInt: connection not initialized")
+		return C.ADBC_STATUS_INVALID_STATE
+	}
+	e := conn.cnxn.SetOptionInt(conn.NewContext(), k, int64(value))
 	return C.AdbcStatusCode(errToAdbcErr(err, e))
 }
 

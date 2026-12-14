@@ -170,6 +170,17 @@ func (c *ConnectionTests) TestGetSetOptions() {
 	c.NoError(cnxn.Close(context.Background()))
 }
 
+func (c *ConnectionTests) TestIsValid() {
+	ctx := context.Background()
+	cnxn, err := c.DB.Open(ctx)
+	c.Require().NoError(err)
+	defer testutil.CheckedCloseWithContext(c.T(), cnxn, ctx)
+
+	if validator, ok := cnxn.(driverbase.ConnectionIsValid); ok {
+		c.NoError(validator.IsValid(ctx))
+	}
+}
+
 func (c *ConnectionTests) TestNewConn() {
 	cnxn, err := c.DB.Open(context.Background())
 	c.NoError(err)

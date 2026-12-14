@@ -850,3 +850,28 @@ func TestDefaultBindPreservesCallerReference(t *testing.T) {
 	require.ErrorAs(t, stmt.Bind(context.Background(), batch), &bindErr)
 	require.Equal(t, adbc.StatusNotImplemented, bindErr.Code)
 }
+
+type validatingConnection struct {
+	connectionImpl
+}
+
+func (*validatingConnection) IsValid(ctx context.Context) error {
+	return ctx.Err()
+}
+
+func TestConnectionIsValid(t *testing.T) {
+	conn := driverbase.NewConnectionBuilder(&connectionImpl{}).Connection()
+	validator, ok := conn.(driverbase.ConnectionIsValid)
+	require.True(t, ok)
+	var failure adbc.Error
+	require.ErrorAs(t, validator.IsValid(t.Context()), &failure)
+	require.Equal(t, adbc.StatusNotImplemented, failure.Code)
+
+	conn = driverbase.NewConnectionBuilder(&validatingConnection{}).Connection()
+	validator, ok = conn.(driverbase.ConnectionIsValid)
+	require.True(t, ok)
+	ctx, cancel := context.WithCancel(t.Context())
+	require.NoError(t, validator.IsValid(ctx))
+	cancel()
+	require.ErrorIs(t, validator.IsValid(ctx), context.Canceled)
+}

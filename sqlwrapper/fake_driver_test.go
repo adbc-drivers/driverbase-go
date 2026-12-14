@@ -24,6 +24,9 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/adbc-drivers/driverbase-go/driverbase"
 
 	"github.com/apache/arrow-adbc/go/adbc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -43,6 +46,7 @@ type fakeDriver struct {
 	queryStarted chan struct{}
 	mu           sync.Mutex
 	calls        []fakeCall
+	ping         func(context.Context) error
 }
 
 func (d *fakeDriver) Open(string) (driver.Conn, error) { return &fakeConn{d: d}, nil }
@@ -155,4 +159,45 @@ func newFakeStatementWithFactory(t *testing.T, d *fakeDriver, factory StatementF
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, stmt.Close(ctx)) })
 	return stmt
+}
+
+func (c *fakeConn) Ping(ctx context.Context) error {
+	if c.d.ping != nil {
+		return c.d.ping(ctx)
+	}
+	return nil
+}
+
+func TestIsValid(t *testing.T) {
+	ctx := t.Context()
+	d := &fakeDriver{}
+	drv := NewDriver(memory.DefaultAllocator, "fake", "Fake", d)
+	db, err := drv.NewDatabaseWithContext(ctx, map[string]string{})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close(ctx)) }()
+	conn, err := db.Open(ctx)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, conn.Close(ctx)) }()
+	validator, ok := conn.(driverbase.ConnectionIsValid)
+	require.True(t, ok)
+	require.NoError(t, validator.IsValid(ctx))
+
+	d.ping = func(context.Context) error { return errors.New("disconnected") }
+	var failure adbc.Error
+	require.ErrorAs(t, validator.IsValid(ctx), &failure)
+	require.Equal(t, adbc.StatusIO, failure.Code)
+
+	d.ping = func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	timeout, stop := context.WithTimeout(ctx, time.Millisecond)
+	defer stop()
+	require.ErrorAs(t, validator.IsValid(timeout), &failure)
+	require.Equal(t, adbc.StatusTimeout, failure.Code)
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	require.ErrorAs(t, validator.IsValid(cancelled), &failure)
+	require.Equal(t, adbc.StatusCancelled, failure.Code)
 }
