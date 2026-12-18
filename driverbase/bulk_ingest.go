@@ -622,7 +622,7 @@ func (bi *BulkIngestManager) ExecuteIngest() (int64, error) {
 
 	if needsInit {
 		// N.B. we always call finalize, even on error!
-		if finalErr := initFinal.Finalize(bi.Ctx, err == nil); err != nil {
+		if finalErr := initFinal.Finalize(bi.Ctx, err == nil); finalErr != nil {
 			bi.Logger.Error("failed to finalize bulk ingest", "err", finalErr)
 			err = errors.Join(err, finalErr)
 		}
