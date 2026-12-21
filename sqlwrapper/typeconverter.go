@@ -31,12 +31,10 @@ import (
 )
 
 const (
-	MetaKeyDatabaseTypeName           = "sql.database_type_name"
-	MetaKeyColumnName                 = "sql.column_name"
-	MetaKeyPrecision                  = "sql.precision"
-	MetaKeyScale                      = "sql.scale"
-	MetaKeyFractionalSecondsPrecision = "sql.fractional_seconds_precision"
-	MetaKeyLength                     = "sql.length"
+	MetaKeyPrecision                  = "XDBC:precision"
+	MetaKeyScale                      = "XDBC:scale"
+	MetaKeyFractionalSecondsPrecision = "XDBC:fractional_seconds_precision"
+	MetaKeyLength                     = "XDBC:length"
 )
 
 type ColumnType struct {
@@ -591,6 +589,7 @@ func (d DefaultTypeConverter) CreateInserter(field *arrow.Field, builder array.B
 
 // DefaultTypeConverter provides the default SQL-to-Arrow type conversion
 type DefaultTypeConverter struct {
+	// VendorName identifies opaque types and supplies the prefix for the <VENDOR>:type field metadata key.
 	VendorName string
 }
 
@@ -867,6 +866,10 @@ func ConvertColumnType(colType *sql.ColumnType, typeConverter TypeConverter) (ar
 func (d DefaultTypeConverter) ConvertRawColumnType(colType ColumnType) (arrow.DataType, bool, arrow.Metadata, error) {
 	typeName := strings.ToUpper(colType.DatabaseTypeName)
 	nullable := colType.Nullable
+	metadataMap := make(map[string]string)
+	if d.VendorName != "" && colType.DatabaseTypeName != "" {
+		metadataMap[strings.ToUpper(d.VendorName)+":type"] = strings.ToLower(colType.DatabaseTypeName)
+	}
 
 	switch typeName {
 	case "DECIMAL", "NUMERIC":
@@ -880,25 +883,15 @@ func (d DefaultTypeConverter) ConvertRawColumnType(colType ColumnType) (arrow.Da
 				return nil, false, arrow.Metadata{}, fmt.Errorf("invalid decimal precision/scale (%d, %d): %w", precision, scale, err)
 			}
 
-			// Build metadata with decimal information
-			metadata := arrow.MetadataFrom(map[string]string{
-				MetaKeyDatabaseTypeName: colType.DatabaseTypeName,
-				MetaKeyColumnName:       colType.Name,
-				MetaKeyPrecision:        fmt.Sprintf("%d", precision),
-				MetaKeyScale:            fmt.Sprintf("%d", scale),
-			})
-
-			return arrowType, nullable, metadata, nil
+			metadataMap[MetaKeyPrecision] = fmt.Sprintf("%d", precision)
+			metadataMap[MetaKeyScale] = fmt.Sprintf("%d", scale)
+			return arrowType, nullable, arrow.MetadataFrom(metadataMap), nil
 		}
 		// Fall back to string if precision/scale not available
 
 	case "DATETIME", "TIMESTAMP":
 		// Try to get precision from Precision field (which represents fractional seconds precision)
 		var timestampType arrow.DataType
-		metadataMap := map[string]string{
-			MetaKeyDatabaseTypeName: colType.DatabaseTypeName,
-			MetaKeyColumnName:       colType.Name,
-		}
 
 		if colType.Precision != nil {
 			// precision represents fractional seconds digits (0-9)
@@ -912,16 +905,11 @@ func (d DefaultTypeConverter) ConvertRawColumnType(colType ColumnType) (arrow.Da
 			timestampType = &arrow.TimestampType{Unit: arrow.Microsecond}
 		}
 
-		metadata := arrow.MetadataFrom(metadataMap)
-		return timestampType, nullable, metadata, nil
+		return timestampType, nullable, arrow.MetadataFrom(metadataMap), nil
 
 	case "TIME":
 		// Try to get precision from Precision field (which represents fractional seconds precision)
 		var timeType arrow.DataType
-		metadataMap := map[string]string{
-			MetaKeyDatabaseTypeName: colType.DatabaseTypeName,
-			MetaKeyColumnName:       colType.Name,
-		}
 
 		if colType.Precision != nil {
 			// precision represents fractional seconds digits (0-9)
@@ -941,18 +929,11 @@ func (d DefaultTypeConverter) ConvertRawColumnType(colType ColumnType) (arrow.Da
 			timeType = arrow.FixedWidthTypes.Time64us
 		}
 
-		metadata := arrow.MetadataFrom(metadataMap)
-		return timeType, nullable, metadata, nil
+		return timeType, nullable, arrow.MetadataFrom(metadataMap), nil
 	}
 
 	// For all other types, use the existing conversion with already-parsed values
 	arrowType := d.mapSQLTypeNameToArrowType(typeName)
-
-	// Build metadata with original SQL type information
-	metadataMap := map[string]string{
-		MetaKeyDatabaseTypeName: colType.DatabaseTypeName,
-		MetaKeyColumnName:       colType.Name,
-	}
 
 	// Add additional metadata if available
 	if colType.Length != nil {
@@ -964,10 +945,7 @@ func (d DefaultTypeConverter) ConvertRawColumnType(colType ColumnType) (arrow.Da
 		metadataMap[MetaKeyScale] = fmt.Sprintf("%d", *colType.Scale)
 	}
 
-	// Create metadata with all collected information
-	metadata := arrow.MetadataFrom(metadataMap)
-
-	return arrowType, nullable, metadata, nil
+	return arrowType, nullable, arrow.MetadataFrom(metadataMap), nil
 }
 
 // mapSQLTypeNameToArrowType converts SQL type name to Arrow data type using pre-parsed values
