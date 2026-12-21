@@ -589,7 +589,7 @@ func (d DefaultTypeConverter) CreateInserter(field *arrow.Field, builder array.B
 
 // DefaultTypeConverter provides the default SQL-to-Arrow type conversion
 type DefaultTypeConverter struct {
-	// VendorName identifies opaque types and supplies the prefix for the <VENDOR>:type field metadata key.
+	// VendorName must be set to emit <VENDOR>:type field metadata.
 	VendorName string
 }
 
