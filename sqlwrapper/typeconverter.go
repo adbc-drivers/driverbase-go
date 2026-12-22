@@ -19,6 +19,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -37,6 +38,14 @@ const (
 	MetaKeyScale                      = "sql.scale"
 	MetaKeyFractionalSecondsPrecision = "sql.fractional_seconds_precision"
 	MetaKeyLength                     = "sql.length"
+)
+
+const (
+	// MetaKeyXDBCPrecision holds numeric precision, character or binary length,
+	// or the width of a formatted date or time.
+	MetaKeyXDBCPrecision = "XDBC:precision"
+	// MetaKeyXDBCScale holds the number of digits after the decimal point in a number or time.
+	MetaKeyXDBCScale = "XDBC:scale"
 )
 
 type ColumnType struct {
@@ -591,6 +600,7 @@ func (d DefaultTypeConverter) CreateInserter(field *arrow.Field, builder array.B
 
 // DefaultTypeConverter provides the default SQL-to-Arrow type conversion
 type DefaultTypeConverter struct {
+	// VendorName must be set to emit <VENDOR>:type field metadata.
 	VendorName string
 }
 
@@ -863,111 +873,118 @@ func ConvertColumnType(colType *sql.ColumnType, typeConverter TypeConverter) (ar
 	return typeConverter.ConvertRawColumnType(ourColType)
 }
 
-// ConvertRawColumnType implements TypeConverter interface with the default conversion logic
-func (d DefaultTypeConverter) ConvertRawColumnType(colType ColumnType) (arrow.DataType, bool, arrow.Metadata, error) {
-	typeName := strings.ToUpper(colType.DatabaseTypeName)
-	nullable := colType.Nullable
+// Some database/sql drivers report math.MaxInt64 for unbounded lengths
+// or unknown precision and scale.
+func knownSize(value *int64) bool {
+	return value != nil && *value != math.MaxInt64
+}
 
-	switch typeName {
-	case "DECIMAL", "NUMERIC":
-		if colType.Precision != nil && colType.Scale != nil {
-			precision := *colType.Precision
-			scale := *colType.Scale
-
-			// Create appropriate decimal type
-			arrowType, err := arrow.NarrowestDecimalType(int32(precision), int32(scale))
-			if err != nil {
-				return nil, false, arrow.Metadata{}, fmt.Errorf("invalid decimal precision/scale (%d, %d): %w", precision, scale, err)
-			}
-
-			// Build metadata with decimal information
-			metadata := arrow.MetadataFrom(map[string]string{
-				MetaKeyDatabaseTypeName: colType.DatabaseTypeName,
-				MetaKeyColumnName:       colType.Name,
-				MetaKeyPrecision:        fmt.Sprintf("%d", precision),
-				MetaKeyScale:            fmt.Sprintf("%d", scale),
-			})
-
-			return arrowType, nullable, metadata, nil
-		}
-		// Fall back to string if precision/scale not available
-
-	case "DATETIME", "TIMESTAMP":
-		// Try to get precision from Precision field (which represents fractional seconds precision)
-		var timestampType arrow.DataType
-		metadataMap := map[string]string{
-			MetaKeyDatabaseTypeName: colType.DatabaseTypeName,
-			MetaKeyColumnName:       colType.Name,
-		}
-
-		if colType.Precision != nil {
-			// precision represents fractional seconds digits (0-9)
-			precision := *colType.Precision
-			metadataMap[MetaKeyFractionalSecondsPrecision] = fmt.Sprintf("%d", precision)
-			timeUnit := convertPrecisionToTimeUnit(precision)
-			timestampType = &arrow.TimestampType{Unit: timeUnit}
-		} else {
-			// No precision info available, default to microseconds (most common)
-			// Use manual TimestampType creation to avoid automatic UTC timezone
-			timestampType = &arrow.TimestampType{Unit: arrow.Microsecond}
-		}
-
-		metadata := arrow.MetadataFrom(metadataMap)
-		return timestampType, nullable, metadata, nil
-
-	case "TIME":
-		// Try to get precision from Precision field (which represents fractional seconds precision)
-		var timeType arrow.DataType
-		metadataMap := map[string]string{
-			MetaKeyDatabaseTypeName: colType.DatabaseTypeName,
-			MetaKeyColumnName:       colType.Name,
-		}
-
-		if colType.Precision != nil {
-			// precision represents fractional seconds digits (0-9)
-			precision := *colType.Precision
-			metadataMap[MetaKeyFractionalSecondsPrecision] = fmt.Sprintf("%d", precision)
-			timeUnit := convertPrecisionToTimeUnit(precision)
-
-			// Note: Arrow distinguishes between Time32 and Time64 based on unit:
-			// Time32 supports seconds and milliseconds; Time64 supports microseconds and nanoseconds.
-			if timeUnit == arrow.Second || timeUnit == arrow.Millisecond {
-				timeType = &arrow.Time32Type{Unit: timeUnit}
-			} else {
-				timeType = &arrow.Time64Type{Unit: timeUnit}
-			}
-		} else {
-			// No precision info available, default to microseconds (most common)
-			timeType = arrow.FixedWidthTypes.Time64us
-		}
-
-		metadata := arrow.MetadataFrom(metadataMap)
-		return timeType, nullable, metadata, nil
-	}
-
-	// For all other types, use the existing conversion with already-parsed values
-	arrowType := d.mapSQLTypeNameToArrowType(typeName)
-
-	// Build metadata with original SQL type information
-	metadataMap := map[string]string{
+// FieldMetadata returns the original sql.* metadata alongside the vendor type
+// and XDBC precision and scale for an Arrow field.
+// Drivers with custom Arrow type mappings can use the same metadata as the default converter.
+func (d DefaultTypeConverter) FieldMetadata(colType ColumnType) arrow.Metadata {
+	md := map[string]string{
 		MetaKeyDatabaseTypeName: colType.DatabaseTypeName,
 		MetaKeyColumnName:       colType.Name,
 	}
-
-	// Add additional metadata if available
-	if colType.Length != nil {
-		metadataMap[MetaKeyLength] = fmt.Sprintf("%d", *colType.Length)
+	if d.VendorName != "" && colType.DatabaseTypeName != "" {
+		md[strings.ToUpper(d.VendorName)+":type"] = strings.ToLower(colType.DatabaseTypeName)
 	}
 
-	if colType.Precision != nil && colType.Scale != nil {
-		metadataMap[MetaKeyPrecision] = fmt.Sprintf("%d", *colType.Precision)
-		metadataMap[MetaKeyScale] = fmt.Sprintf("%d", *colType.Scale)
+	precision, scale := colType.Precision, colType.Scale
+	name := strings.ToUpper(colType.DatabaseTypeName)
+
+	// Keep the raw database/sql values for callers of the original keys.
+	switch name {
+	case "TIME", "DATETIME", "TIMESTAMP":
+		if precision != nil {
+			md[MetaKeyFractionalSecondsPrecision] = strconv.FormatInt(*precision, 10)
+		}
+	default:
+		hasDecimalSize := precision != nil && scale != nil
+		if hasDecimalSize {
+			md[MetaKeyPrecision] = strconv.FormatInt(*precision, 10)
+			md[MetaKeyScale] = strconv.FormatInt(*scale, 10)
+		}
+		isDecimal := name == "DECIMAL" || name == "NUMERIC"
+		if colType.Length != nil && (!isDecimal || !hasDecimalSize) {
+			md[MetaKeyLength] = strconv.FormatInt(*colType.Length, 10)
+		}
 	}
 
-	// Create metadata with all collected information
-	metadata := arrow.MetadataFrom(metadataMap)
+	switch strings.TrimSuffix(name, " UNSIGNED") {
+	case "CHAR", "VARCHAR", "TEXT", "MEDIUMTEXT", "LONGTEXT", "TINYTEXT",
+		"BINARY", "VARBINARY", "BLOB", "MEDIUMBLOB", "LONGBLOB", "TINYBLOB":
+		if colType.Length != nil {
+			precision = colType.Length
+		}
+		scale = nil
+	case "DATE":
+		precision, scale = new(int64(10)), nil
+	case "TIME", "DATETIME", "TIMESTAMP":
+		// Temporal input precision counts fractional second digits. A driver
+		// can supply Length when its display format has a different width.
+		// Otherwise include the decimal point only for nonzero scale.
+		precision, scale = colType.Length, colType.Precision
+		if !knownSize(precision) && knownSize(scale) {
+			width := int64(19) // YYYY-MM-DD HH:MM:SS
+			if name == "TIME" {
+				width = 8 // HH:MM:SS
+			}
+			if *scale > 0 {
+				width += 1 + *scale
+			}
+			precision = &width
+		}
+	case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT":
+		scale = nil
+	default:
+		if precision == nil {
+			precision = colType.Length
+		}
+	}
 
-	return arrowType, nullable, metadata, nil
+	if knownSize(precision) {
+		md[MetaKeyXDBCPrecision] = strconv.FormatInt(*precision, 10)
+	}
+	if knownSize(scale) {
+		md[MetaKeyXDBCScale] = strconv.FormatInt(*scale, 10)
+	}
+	return arrow.MetadataFrom(md)
+}
+
+// ConvertRawColumnType implements TypeConverter with the default SQL-to-Arrow mapping.
+func (d DefaultTypeConverter) ConvertRawColumnType(colType ColumnType) (arrow.DataType, bool, arrow.Metadata, error) {
+	typeName := strings.ToUpper(colType.DatabaseTypeName)
+	var arrowType arrow.DataType
+	switch typeName {
+	case "DECIMAL", "NUMERIC":
+		if colType.Precision != nil && colType.Scale != nil {
+			precision, scale := *colType.Precision, *colType.Scale
+			var err error
+			arrowType, err = arrow.NarrowestDecimalType(int32(precision), int32(scale))
+			if err != nil {
+				return nil, false, arrow.Metadata{}, fmt.Errorf("invalid decimal precision/scale (%d, %d): %w", precision, scale, err)
+			}
+		}
+	case "DATETIME", "TIMESTAMP", "TIME":
+		unit := arrow.Microsecond
+		if colType.Precision != nil {
+			unit = convertPrecisionToTimeUnit(*colType.Precision)
+		}
+		switch {
+		case typeName != "TIME":
+			arrowType = &arrow.TimestampType{Unit: unit}
+		case unit == arrow.Second || unit == arrow.Millisecond:
+			arrowType = &arrow.Time32Type{Unit: unit}
+		default:
+			arrowType = &arrow.Time64Type{Unit: unit}
+		}
+	}
+	if arrowType == nil {
+		arrowType = d.mapSQLTypeNameToArrowType(typeName)
+	}
+	return arrowType, colType.Nullable, d.FieldMetadata(colType), nil
 }
 
 // mapSQLTypeNameToArrowType converts SQL type name to Arrow data type using pre-parsed values
