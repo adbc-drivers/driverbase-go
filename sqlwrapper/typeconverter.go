@@ -32,11 +32,20 @@ import (
 )
 
 const (
-	// MetaKeyPrecision holds numeric precision, character or binary length,
+	MetaKeyDatabaseTypeName           = "sql.database_type_name"
+	MetaKeyColumnName                 = "sql.column_name"
+	MetaKeyPrecision                  = "sql.precision"
+	MetaKeyScale                      = "sql.scale"
+	MetaKeyFractionalSecondsPrecision = "sql.fractional_seconds_precision"
+	MetaKeyLength                     = "sql.length"
+)
+
+const (
+	// MetaKeyXDBCPrecision holds numeric precision, character or binary length,
 	// or the width of a formatted date or time.
-	MetaKeyPrecision = "XDBC:precision"
-	// MetaKeyScale holds the number of digits after the decimal point in a number or time.
-	MetaKeyScale = "XDBC:scale"
+	MetaKeyXDBCPrecision = "XDBC:precision"
+	// MetaKeyXDBCScale holds the number of digits after the decimal point in a number or time.
+	MetaKeyXDBCScale = "XDBC:scale"
 )
 
 type ColumnType struct {
@@ -870,16 +879,39 @@ func knownSize(value *int64) bool {
 	return value != nil && *value != math.MaxInt64
 }
 
-// FieldMetadata returns the native type, precision and scale for an Arrow field.
+// FieldMetadata returns the original sql.* metadata alongside the vendor type
+// and XDBC precision and scale for an Arrow field.
 // Drivers with custom Arrow type mappings can use the same metadata as the default converter.
 func (d DefaultTypeConverter) FieldMetadata(colType ColumnType) arrow.Metadata {
-	md := make(map[string]string, 3)
+	md := map[string]string{
+		MetaKeyDatabaseTypeName: colType.DatabaseTypeName,
+		MetaKeyColumnName:       colType.Name,
+	}
 	if d.VendorName != "" && colType.DatabaseTypeName != "" {
 		md[strings.ToUpper(d.VendorName)+":type"] = strings.ToLower(colType.DatabaseTypeName)
 	}
 
 	precision, scale := colType.Precision, colType.Scale
 	name := strings.ToUpper(colType.DatabaseTypeName)
+
+	// Keep the raw database/sql values for callers of the original keys.
+	switch name {
+	case "TIME", "DATETIME", "TIMESTAMP":
+		if precision != nil {
+			md[MetaKeyFractionalSecondsPrecision] = strconv.FormatInt(*precision, 10)
+		}
+	default:
+		hasDecimalSize := precision != nil && scale != nil
+		if hasDecimalSize {
+			md[MetaKeyPrecision] = strconv.FormatInt(*precision, 10)
+			md[MetaKeyScale] = strconv.FormatInt(*scale, 10)
+		}
+		isDecimal := name == "DECIMAL" || name == "NUMERIC"
+		if colType.Length != nil && (!isDecimal || !hasDecimalSize) {
+			md[MetaKeyLength] = strconv.FormatInt(*colType.Length, 10)
+		}
+	}
+
 	switch strings.TrimSuffix(name, " UNSIGNED") {
 	case "CHAR", "VARCHAR", "TEXT", "MEDIUMTEXT", "LONGTEXT", "TINYTEXT",
 		"BINARY", "VARBINARY", "BLOB", "MEDIUMBLOB", "LONGBLOB", "TINYBLOB":
@@ -913,10 +945,10 @@ func (d DefaultTypeConverter) FieldMetadata(colType ColumnType) arrow.Metadata {
 	}
 
 	if knownSize(precision) {
-		md[MetaKeyPrecision] = strconv.FormatInt(*precision, 10)
+		md[MetaKeyXDBCPrecision] = strconv.FormatInt(*precision, 10)
 	}
 	if knownSize(scale) {
-		md[MetaKeyScale] = strconv.FormatInt(*scale, 10)
+		md[MetaKeyXDBCScale] = strconv.FormatInt(*scale, 10)
 	}
 	return arrow.MetadataFrom(md)
 }
