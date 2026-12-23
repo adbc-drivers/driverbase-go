@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apache/arrow-adbc/go/adbc"
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/extensions"
@@ -467,7 +468,12 @@ func (ins *timestampInserter) AppendValue(sqlValue any) error {
 	if err != nil {
 		return err
 	}
-	ins.builder.AppendTime(val)
+	unit := ins.builder.Type().(*arrow.TimestampType).Unit
+	ts, err := arrow.TimestampFromTime(val, unit)
+	if err != nil {
+		return adbc.Error{Code: adbc.StatusInvalidData, Msg: err.Error()}
+	}
+	ins.builder.Append(ts)
 	return nil
 }
 
