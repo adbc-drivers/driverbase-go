@@ -16,6 +16,7 @@ package driverbase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -430,9 +431,7 @@ func (r *failingReader) AppendRows(b *array.RecordBuilder) (int64, int64, error)
 	if r.appended == 0 {
 		return r.implNextCallsClose.AppendRows(b)
 	}
-	// Simulate an invalid column access in a driver.
-	b.Field(1).AppendNull()
-	return 1, 1, nil
+	panic("AppendRows failed")
 }
 
 type failingMetadataReader struct{ failingReader }
@@ -452,7 +451,7 @@ func (s *BaseRecordReaderSuite) TestWorkerPanic() {
 		var err adbc.Error
 		s.Require().ErrorAs(rr.Err(), &err)
 		s.Equal(adbc.StatusInternal, err.Code)
-		s.Contains(err.Msg, "record reader panicked")
+		s.Contains(err.Msg, "AppendRows failed")
 	}
 }
 
@@ -461,12 +460,12 @@ func (s *BaseRecordReaderSuite) TestPrefetchPanic() {
 	defer rr.Release()
 	s.Require().NoError(rr.Init(s.ctx, s.mem, s.log, nil, BaseRecordReaderOptions{}, &failingMetadataReader{}))
 	s.False(rr.Next())
-	s.ErrorContains(rr.Err(), "record reader panicked")
+	s.ErrorContains(rr.Err(), "AppendRows failed")
 }
 
 type failingCancel struct{ implNextCallsClose }
 
-func (*failingCancel) Cancel() { var ch chan struct{}; close(ch) }
+func (*failingCancel) Cancel() { panic("Cancel failed") }
 
 func (s *BaseRecordReaderSuite) TestCancelPanic() {
 	rr := &BaseRecordReader{}
@@ -477,5 +476,23 @@ func (s *BaseRecordReaderSuite) TestCancelPanic() {
 	cancel()
 	<-rr.hasBatch
 	s.False(rr.Next())
-	s.ErrorContains(rr.Err(), "record reader panicked")
+	var err adbc.Error
+	s.Require().ErrorAs(rr.Err(), &err)
+	s.Equal(adbc.StatusInternal, err.Code)
+	s.Contains(err.Msg, "Cancel failed")
+}
+
+func (s *BaseRecordReaderSuite) TestConcurrentErrors() {
+	rr := &BaseRecordReader{}
+	workerErr := errors.New("worker failed")
+	closeErr := errors.New("close failed")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rr.addError(workerErr)
+	}()
+	rr.addError(closeErr)
+	<-done
+	s.ErrorIs(rr.Err(), workerErr)
+	s.ErrorIs(rr.Err(), closeErr)
 }

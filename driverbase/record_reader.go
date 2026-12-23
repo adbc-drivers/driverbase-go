@@ -86,8 +86,8 @@ type BaseRecordReader struct {
 
 	// The next nextBatch to be yielded
 	nextBatch arrow.RecordBatch
-	// All errors encountered
-	err error
+	// Cancellation may fail concurrently with Err or cleanup.
+	err atomic.Pointer[error]
 	// Current record containing bind parameters (if any)
 	paramBatch arrow.RecordBatch
 	// Current row index into paramRecord
@@ -100,9 +100,6 @@ type BaseRecordReader struct {
 	// concurrent usage is not actually allowed, but try to prevent weird
 	// things from happening
 	mu sync.Mutex
-
-	// Cancellation can fail outside a Next call, while the caller is reading Err.
-	workerErr atomic.Pointer[adbc.Error]
 }
 
 // BaseRecordReaderOptions are options for BaseRecordReader.
@@ -156,8 +153,8 @@ func (rr *BaseRecordReader) Init(ctx context.Context, alloc memory.Allocator, lo
 	if rr.params != nil {
 		if !rr.advanceParams() {
 			rr.closeUnlocked()
-			if rr.err != nil {
-				return rr.err
+			if err := rr.Err(); err != nil {
+				return err
 			}
 			// Parameters given but stream is empty => this reader
 			// is an empty stream with an empty schema.
@@ -170,7 +167,7 @@ func (rr *BaseRecordReader) Init(ctx context.Context, alloc memory.Allocator, lo
 	}
 	rr.schema, err = rr.impl.NextResultSet(rr.ctx, rr.paramBatch, rr.paramIndex)
 	if err != nil {
-		rr.err = err
+		rr.addError(err)
 		rr.closeUnlocked()
 		return err
 	}
@@ -197,8 +194,8 @@ func (rr *BaseRecordReader) Init(ctx context.Context, alloc memory.Allocator, lo
 		defer close(hasBatch)
 		defer func() {
 			if v := recover(); v != nil {
-				err := &adbc.Error{Code: adbc.StatusInternal, Msg: fmt.Sprintf("driverbase: record reader panicked: %v", v)}
-				rr.workerErr.Store(err)
+				err := adbc.Error{Code: adbc.StatusInternal, Msg: fmt.Sprintf("driverbase: record reader panicked: %v", v)}
+				rr.addError(err)
 				rr.logger.Error(err.Msg, "stack", string(debug.Stack()))
 			}
 		}()
@@ -317,13 +314,13 @@ func (rr *BaseRecordReader) closeUnlocked() {
 	}
 	if rr.impl != nil {
 		if err := rr.impl.Close(); err != nil {
-			rr.err = errors.Join(rr.err, err)
+			rr.addError(err)
 		}
 		rr.impl = nil
 	}
 	if rr.params != nil {
 		if err := rr.params.Err(); err != nil {
-			rr.err = errors.Join(rr.err, err)
+			rr.addError(err)
 		}
 		rr.params.Release()
 		rr.params = nil
@@ -355,7 +352,7 @@ func (rr *BaseRecordReader) readBatch() bool {
 
 			_, err = rr.impl.NextResultSet(rr.ctx, rr.paramBatch, rr.paramIndex)
 			if err != nil {
-				rr.err = err
+				rr.addError(err)
 				// TODO: close here?
 				return false
 			}
@@ -363,7 +360,7 @@ func (rr *BaseRecordReader) readBatch() bool {
 			// NextResultSet is consistent
 			continue
 		} else if err != nil {
-			rr.err = err
+			rr.addError(err)
 			// TODO: close here?
 			return false
 		}
@@ -385,7 +382,7 @@ func (rr *BaseRecordReader) readBatch() bool {
 }
 
 func (rr *BaseRecordReader) Next() bool {
-	if rr.impl == nil || rr.err != nil || rr.workerErr.Load() != nil {
+	if rr.impl == nil || rr.Err() != nil {
 		return false
 	}
 
@@ -466,14 +463,25 @@ func (rr *BaseRecordReader) RecordBatch() arrow.RecordBatch {
 	return rr.nextBatch
 }
 
-func (rr *BaseRecordReader) Err() error {
-	if err := rr.workerErr.Load(); err != nil {
-		if rr.err != nil {
-			return errors.Join(*err, rr.err)
+// addError preserves cleanup errors even if the worker fails concurrently.
+func (rr *BaseRecordReader) addError(err error) {
+	for {
+		prev := rr.err.Load()
+		next := err
+		if prev != nil {
+			next = errors.Join(*prev, err)
 		}
+		if rr.err.CompareAndSwap(prev, &next) {
+			return
+		}
+	}
+}
+
+func (rr *BaseRecordReader) Err() error {
+	if err := rr.err.Load(); err != nil {
 		return *err
 	}
-	return rr.err
+	return nil
 }
 
 var _ array.RecordReader = &BaseRecordReader{}
