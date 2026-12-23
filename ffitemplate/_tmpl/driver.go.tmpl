@@ -422,8 +422,6 @@ func {{.Prefix}}ArrayStreamGetLastError(stream *C.struct_ArrowArrayStream) *C.cc
 	return nil
 }
 
-// Arrow recommends EIO for generic stream failures. As in maybeError,
-// ErrorFromArrayStream exposes the more specific ADBC status.
 //export {{.Prefix}}ArrayStreamGetNext
 func {{.Prefix}}ArrayStreamGetNext(stream *C.struct_ArrowArrayStream, array *C.struct_ArrowArray) (code C.int) {
 	var cStream *cArrayStream
