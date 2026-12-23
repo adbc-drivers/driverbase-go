@@ -17,11 +17,14 @@ package driverbase
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 
+	"github.com/apache/arrow-adbc/go/adbc"
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -97,6 +100,9 @@ type BaseRecordReader struct {
 	// concurrent usage is not actually allowed, but try to prevent weird
 	// things from happening
 	mu sync.Mutex
+
+	// Cancellation can fail outside a Next call, while the caller is reading Err.
+	workerErr atomic.Pointer[adbc.Error]
 }
 
 // BaseRecordReaderOptions are options for BaseRecordReader.
@@ -189,6 +195,13 @@ func (rr *BaseRecordReader) Init(ctx context.Context, alloc memory.Allocator, lo
 	rr.hasBatch = hasBatch
 	go func() {
 		defer close(hasBatch)
+		defer func() {
+			if v := recover(); v != nil {
+				err := &adbc.Error{Code: adbc.StatusInternal, Msg: fmt.Sprintf("driverbase: record reader panicked: %v", v)}
+				rr.workerErr.Store(err)
+				rr.logger.Error(err.Msg, "stack", string(debug.Stack()))
+			}
+		}()
 		for {
 			select {
 			case _, ok := <-keepReading:
@@ -218,7 +231,7 @@ func (rr *BaseRecordReader) Init(ctx context.Context, alloc memory.Allocator, lo
 		// no need to lock since this is during initialization
 		rr.keepReading <- struct{}{}
 		hasBatch := <-rr.hasBatch
-		rr.peek = true
+		rr.peek = hasBatch
 
 		if hasBatch {
 			DebugAssert(rr.nextBatch != nil, "BaseRecordReader: nextBatch is nil when updating schema")
@@ -372,7 +385,7 @@ func (rr *BaseRecordReader) readBatch() bool {
 }
 
 func (rr *BaseRecordReader) Next() bool {
-	if rr.impl == nil || rr.err != nil {
+	if rr.impl == nil || rr.err != nil || rr.workerErr.Load() != nil {
 		return false
 	}
 
@@ -454,6 +467,12 @@ func (rr *BaseRecordReader) RecordBatch() arrow.RecordBatch {
 }
 
 func (rr *BaseRecordReader) Err() error {
+	if err := rr.workerErr.Load(); err != nil {
+		if rr.err != nil {
+			return errors.Join(*err, rr.err)
+		}
+		return *err
+	}
 	return rr.err
 }
 

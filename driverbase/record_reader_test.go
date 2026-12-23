@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/adbc-drivers/driverbase-go/testutil"
+	"github.com/apache/arrow-adbc/go/adbc"
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -421,4 +422,60 @@ func (s *BaseRecordReaderSuite) TestNoCancel() {
 	cancel()
 	_, ok := <-impl.cancelled
 	s.False(ok, "cancelled channel should be closed")
+}
+
+type failingReader struct{ implNextCallsClose }
+
+func (r *failingReader) AppendRows(b *array.RecordBuilder) (int64, int64, error) {
+	if r.appended == 0 {
+		return r.implNextCallsClose.AppendRows(b)
+	}
+	// Simulate an invalid column access in a driver.
+	b.Field(1).AppendNull()
+	return 1, 1, nil
+}
+
+type failingMetadataReader struct{ failingReader }
+
+func (*failingMetadataReader) UpdateSchema(context.Context, *arrow.Schema, arrow.RecordBatch) (*arrow.Schema, error) {
+	return nil, nil
+}
+
+func (s *BaseRecordReaderSuite) TestWorkerPanic() {
+	for _, impl := range []RecordReaderImpl{&failingReader{}, &failingMetadataReader{}} {
+		rr := &BaseRecordReader{}
+		defer rr.Release()
+		s.Require().NoError(rr.Init(s.ctx, s.mem, s.log, nil, BaseRecordReaderOptions{BatchRowLimit: 1}, impl))
+		s.True(rr.Next())
+		s.False(rr.Next())
+		s.False(rr.Next())
+		var err adbc.Error
+		s.Require().ErrorAs(rr.Err(), &err)
+		s.Equal(adbc.StatusInternal, err.Code)
+		s.Contains(err.Msg, "record reader panicked")
+	}
+}
+
+func (s *BaseRecordReaderSuite) TestPrefetchPanic() {
+	rr := &BaseRecordReader{}
+	defer rr.Release()
+	s.Require().NoError(rr.Init(s.ctx, s.mem, s.log, nil, BaseRecordReaderOptions{}, &failingMetadataReader{}))
+	s.False(rr.Next())
+	s.ErrorContains(rr.Err(), "record reader panicked")
+}
+
+type failingCancel struct{ implNextCallsClose }
+
+func (*failingCancel) Cancel() { var ch chan struct{}; close(ch) }
+
+func (s *BaseRecordReaderSuite) TestCancelPanic() {
+	rr := &BaseRecordReader{}
+	defer rr.Release()
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	s.Require().NoError(rr.Init(ctx, s.mem, s.log, nil, BaseRecordReaderOptions{}, &failingCancel{}))
+	cancel()
+	<-rr.hasBatch
+	s.False(rr.Next())
+	s.ErrorContains(rr.Err(), "record reader panicked")
 }
