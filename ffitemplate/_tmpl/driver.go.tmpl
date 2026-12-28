@@ -1950,6 +1950,8 @@ func releasePartitions(partitions *C.struct_AdbcPartitions) {
 	partitions.partitions = nil
 	partitions.partition_lengths = nil
 	partitions.private_data = nil
+	partitions.num_partitions = 0
+	partitions.release = nil
 }
 
 //export {{.Prefix}}StatementExecutePartitions
