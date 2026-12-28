@@ -707,7 +707,7 @@ func {{.Prefix}}DatabaseNew(db *C.struct_AdbcDatabase, err *C.struct_AdbcError) 
 func {{.Prefix}}DatabaseRelease(db *C.struct_AdbcDatabase, err *C.struct_AdbcError) (code C.AdbcStatusCode) {
 	defer func() {
 		if e := recover(); e != nil {
-			code = poison(err, "AdbcDatabaseInit", e)
+			code = poison(err, "AdbcDatabaseRelease", e)
 		}
 	}()
 	if !checkDBAlloc(db, err, "AdbcDatabaseRelease") {
@@ -1317,17 +1317,17 @@ func {{.Prefix}}ConnectionGetStatistics(cnxn *C.struct_AdbcConnection, catalog, 
 func {{.Prefix}}ConnectionGetStatisticNames(cnxn *C.struct_AdbcConnection, out *C.struct_ArrowArrayStream, err *C.struct_AdbcError) (code C.AdbcStatusCode) {
 	defer func() {
 		if e := recover(); e != nil {
-			code = poison(err, "AdbcConnectionGetStatistics", e)
+			code = poison(err, "AdbcConnectionGetStatisticNames", e)
 		}
 	}()
-	conn := checkConnInit(cnxn, err, "AdbcConnectionGetStatistics")
+	conn := checkConnInit(cnxn, err, "AdbcConnectionGetStatisticNames")
 	if conn == nil {
 		return C.ADBC_STATUS_INVALID_STATE
 	}
 
 	gs, ok := conn.cnxn.(adbc.ConnectionGetStatistics)
 	if !ok {
-		setErr(err, "AdbcConnectionGetStatistics: not supported")
+		setErr(err, "AdbcConnectionGetStatisticNames: not supported")
 		return C.ADBC_STATUS_NOT_IMPLEMENTED
 	}
 
@@ -1467,7 +1467,7 @@ func checkStmtInit(stmt *C.struct_AdbcStatement, err *C.struct_AdbcError, fname 
 	}
 	cStmt := getFromHandle[cStmt](stmt.private_data)
 	if cStmt.stmt == nil {
-		fmtErr(err, "%s: statement not allocated", fname)
+		fmtErr(err, "%s: statement not initialized", fname)
 		return nil
 	}
 	return cStmt
@@ -1725,10 +1725,10 @@ func {{.Prefix}}StatementExecuteQuery(stmt *C.struct_AdbcStatement, out *C.struc
 func {{.Prefix}}StatementExecuteSchema(stmt *C.struct_AdbcStatement, schema *C.struct_ArrowSchema, err *C.struct_AdbcError) (code C.AdbcStatusCode) {
 	defer func() {
 		if e := recover(); e != nil {
-			code = poison(err, "AdbcStatementExecuteQuery", e)
+			code = poison(err, "AdbcStatementExecuteSchema", e)
 		}
 	}()
-	st := checkStmtInit(stmt, err, "AdbcStatementExecuteQuery")
+	st := checkStmtInit(stmt, err, "AdbcStatementExecuteSchema")
 	if st == nil {
 		return C.ADBC_STATUS_INVALID_STATE
 	}
