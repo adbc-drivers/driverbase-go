@@ -16,6 +16,7 @@ package sqlwrapper
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/adbc-drivers/driverbase-go/driverbase"
@@ -149,4 +150,33 @@ func TestQueryInterrupter(t *testing.T) {
 	require.NoError(t, calls[0].ctx.Err())
 	captured()
 	require.ErrorIs(t, calls[0].ctx.Err(), context.Canceled)
+}
+
+type backtickIngester struct{}
+
+func (backtickIngester) ExecuteBulkIngest(context.Context, StatementImpl, *LoggingConn, *driverbase.BulkIngestOptions, array.RecordReader) (int64, error) {
+	return 0, nil
+}
+
+func (backtickIngester) QuoteIdentifiers(parts []string) string {
+	quoted := make([]string, len(parts))
+	for i, part := range parts {
+		quoted[i] = "`" + strings.ReplaceAll(part, "`", "``") + "`"
+	}
+	return strings.Join(quoted, ".")
+}
+
+func (backtickIngester) GetPlaceholder(*arrow.Field, int) string {
+	return "?"
+}
+
+func TestBuildMultiRowInsertSQLNamesColumns(t *testing.T) {
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "id", Type: arrow.PrimitiveTypes.Int64},
+		{Name: "a`b", Type: arrow.BinaryTypes.String},
+	}, nil)
+
+	sql := buildMultiRowInsertSQL("`t`", schema, 2, backtickIngester{})
+
+	assert.Equal(t, "INSERT INTO `t` (`id`,`a``b`) VALUES (?,?),(?,?)", sql)
 }

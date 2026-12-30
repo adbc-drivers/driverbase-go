@@ -539,7 +539,7 @@ func (s *StatementImplBase) executeBulkIngest(ctx context.Context) (int64, error
 // ExecuteBatchedBulkIngest provides a generic batched INSERT implementation for SQL databases.
 // This is used by connections that don't have a database-specific bulk loading mechanism.
 //
-// It generates multi-row INSERT statements like: INSERT INTO table VALUES (row1), (row2), ..., (rowN)
+// It generates multi-row INSERT statements like: INSERT INTO table (col1, ..., colM) VALUES (row1), (row2), ..., (rowN)
 //
 // Parameters:
 //   - ingester: provides QuoteIdentifiers and GetPlaceholder helpers
@@ -651,14 +651,22 @@ func buildMultiRowInsertSQL(quotedTableName string, schema *arrow.Schema, batchS
 	var queryBuilder strings.Builder
 	numCols := len(schema.Fields())
 
-	// Estimate capacity: "INSERT INTO table VALUES " + batchSize * "(?, ?, ?), "
+	// Estimate capacity: "INSERT INTO table (a, b, c) VALUES " + batchSize * "(?, ?, ?), "
 	singleRowLen := 1 + numCols*4 + 2 // "(" + placeholders (estimate 4 chars each) + ")"
-	estimatedSize := 20 + len(quotedTableName) + 8 + (batchSize * (singleRowLen + 2))
+	estimatedSize := 20 + len(quotedTableName) + numCols*16 + 8 + (batchSize * (singleRowLen + 2))
 	queryBuilder.Grow(estimatedSize)
 
 	queryBuilder.WriteString("INSERT INTO ")
 	queryBuilder.WriteString(quotedTableName)
-	queryBuilder.WriteString(" VALUES ")
+	// Name the columns so that values go to the columns of the same name, whatever the table's column order is.
+	queryBuilder.WriteString(" (")
+	for col, field := range schema.Fields() {
+		if col > 0 {
+			queryBuilder.WriteString(",")
+		}
+		queryBuilder.WriteString(ingester.QuoteIdentifiers([]string{field.Name}))
+	}
+	queryBuilder.WriteString(") VALUES ")
 
 	// Build multi-row VALUES with proper parameter indices
 	for row := range batchSize {
